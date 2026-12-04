@@ -730,13 +730,20 @@ export default function App() {
     [tempValues, sampleRateMs]
   );
 
-  const filteredAnomalies = useMemo(() => {
-    return anomalyLogs.filter((item) => {
-      const matchNode = logNodeFilter === 'ALL' || item.nodeId === logNodeFilter;
-      const matchSev = logSeverityFilter === 'ALL' || item.severity === logSeverityFilter;
-      return matchNode && matchSev;
-    });
-  }, [anomalyLogs, logNodeFilter, logSeverityFilter]);
+  const handleToggleAnomalyResolved = useCallback((id) => {
+    setAnomalyLogs((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, resolved: !item.resolved } : item))
+    );
+  }, []);
+
+  const handleResolveAllAnomalies = useCallback(() => {
+    setAnomalyLogs((prev) => prev.map((item) => ({ ...item, resolved: true })));
+  }, []);
+
+  const openAnomalyCount = useMemo(
+    () => anomalyLogs.filter((item) => !item.resolved).length,
+    [anomalyLogs]
+  );
 
   const generatedFirmwareCode = useMemo(() => generateFirmwareCode(fwConfig), [fwConfig]);
   const supabaseSchemaCode = useMemo(() => generateSupabaseSchema(zThreshold), [zThreshold]);
@@ -1070,7 +1077,7 @@ export default function App() {
                       : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                   }`}
                 >
-                  {anomalyLogs.length}
+                  {openAnomalyCount}
                 </span>
               </button>
 
@@ -1558,13 +1565,16 @@ export default function App() {
           <AnomalyLogTab
             nodes={nodes}
             zThreshold={zThreshold}
-            filteredAnomalies={filteredAnomalies}
+            allAnomalies={anomalyLogs}
             logNodeFilter={logNodeFilter}
             setLogNodeFilter={setLogNodeFilter}
             logSeverityFilter={logSeverityFilter}
             setLogSeverityFilter={setLogSeverityFilter}
+            onToggleResolve={handleToggleAnomalyResolved}
+            onResolveAll={handleResolveAllAnomalies}
             onExportCSV={handleExportTelemetryCSV}
             onExportJSON={handleExportDatasetJSON}
+            onImportJSON={() => importInputRef.current?.click()}
             onClearLogs={() => setAnomalyLogs([])}
           />
         )}
