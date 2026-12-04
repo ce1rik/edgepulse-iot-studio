@@ -17,47 +17,51 @@ export function formatTimeLabel(date) {
   });
 }
 
-export function generateInitialHistory() {
+export function generateNodeHistory(cfg, count = 35) {
   const now = Date.now();
+  const points = [];
+
+  for (let i = count; i >= 1; i--) {
+    const ts = new Date(now - i * 1000);
+    const temp = Number(gaussianRandom(cfg.nominalTemp, cfg.tempStdBase).toFixed(2));
+    const voltage = Number(gaussianRandom(cfg.nominalVoltage, 0.8).toFixed(1));
+    const power = Number(gaussianRandom(cfg.nominalPower, cfg.powerStdBase).toFixed(1));
+    const current = Number((power / voltage).toFixed(2));
+    const tempZ = Number(((temp - cfg.nominalTemp) / cfg.tempStdBase).toFixed(2));
+    const powerZ = Number(((power - cfg.nominalPower) / cfg.powerStdBase).toFixed(2));
+    const maxAbsZ = Math.max(Math.abs(tempZ), Math.abs(powerZ));
+
+    points.push({
+      seq: count + 1 - i,
+      timestamp: ts.toISOString(),
+      timeLabel: formatTimeLabel(ts),
+      nodeId: cfg.id,
+      temp,
+      power,
+      voltage,
+      current,
+      tempMean: cfg.nominalTemp,
+      tempStd: cfg.tempStdBase,
+      powerMean: cfg.nominalPower,
+      powerStd: cfg.powerStdBase,
+      tempZ,
+      powerZ,
+      maxAbsZ,
+      isAnomaly: false,
+      faultMode: 'NOMINAL',
+      rssi: Math.round(gaussianRandom(cfg.baseRssi, 1.5)),
+      heapKB: Number((cfg.freeHeap + gaussianRandom(0, 0.8)).toFixed(1))
+    });
+  }
+
+  return points;
+}
+
+export function generateInitialHistory(nodesMap = NODE_CONFIGS) {
   const historyByNode = {};
-
-  Object.values(NODE_CONFIGS).forEach((cfg) => {
-    const points = [];
-    for (let i = 35; i >= 1; i--) {
-      const ts = new Date(now - i * 1000);
-      const temp = Number(gaussianRandom(cfg.nominalTemp, cfg.tempStdBase).toFixed(2));
-      const voltage = Number(gaussianRandom(cfg.nominalVoltage, 0.8).toFixed(1));
-      const power = Number(gaussianRandom(cfg.nominalPower, cfg.powerStdBase).toFixed(1));
-      const current = Number((power / voltage).toFixed(2));
-      const tempZ = Number(((temp - cfg.nominalTemp) / cfg.tempStdBase).toFixed(2));
-      const powerZ = Number(((power - cfg.nominalPower) / cfg.powerStdBase).toFixed(2));
-      const maxAbsZ = Math.max(Math.abs(tempZ), Math.abs(powerZ));
-
-      points.push({
-        seq: 36 - i,
-        timestamp: ts.toISOString(),
-        timeLabel: formatTimeLabel(ts),
-        nodeId: cfg.id,
-        temp,
-        power,
-        voltage,
-        current,
-        tempMean: cfg.nominalTemp,
-        tempStd: cfg.tempStdBase,
-        powerMean: cfg.nominalPower,
-        powerStd: cfg.powerStdBase,
-        tempZ,
-        powerZ,
-        maxAbsZ,
-        isAnomaly: false,
-        faultMode: 'NOMINAL',
-        rssi: Math.round(gaussianRandom(cfg.baseRssi, 1.5)),
-        heapKB: Number((cfg.freeHeap + gaussianRandom(0, 0.8)).toFixed(1))
-      });
-    }
-    historyByNode[cfg.id] = points;
+  Object.values(nodesMap).forEach((cfg) => {
+    historyByNode[cfg.id] = generateNodeHistory(cfg, 35);
   });
-
   return historyByNode;
 }
 
@@ -77,7 +81,8 @@ export function createInitialAnomalyLogs() {
       mean: '38.52 °C',
       zScore: 2.84,
       faultMode: 'THERMAL_SPIKE',
-      severity: 'WARNING'
+      severity: 'WARNING',
+      resolved: false
     },
     {
       id: 'ANOM-INIT-2',
@@ -89,7 +94,8 @@ export function createInitialAnomalyLogs() {
       mean: '180.4 W',
       zScore: 3.45,
       faultMode: 'VOLTAGE_SAG',
-      severity: 'CRITICAL'
+      severity: 'CRITICAL',
+      resolved: false
     }
   ];
 }
@@ -168,6 +174,7 @@ export function computeOLS(values, sampleRateMs = 500) {
 
 export function evaluateTelemetryFrame({
   nodeId,
+  nodeCfg,
   nodeHistory,
   reading,
   faultMode,
@@ -175,7 +182,7 @@ export function evaluateTelemetryFrame({
   now,
   idPrefix = 'ANOM'
 }) {
-  const cfg = NODE_CONFIGS[nodeId];
+  const cfg = nodeCfg || NODE_CONFIGS[nodeId];
   const lastPoint = nodeHistory[nodeHistory.length - 1];
   const recentTemps = nodeHistory.slice(-25).map((p) => p.temp);
   const recentPowers = nodeHistory.slice(-25).map((p) => p.power);
@@ -244,7 +251,8 @@ export function evaluateTelemetryFrame({
         : `${effectivePowerMean.toFixed(1)} W`,
       zScore: primaryZ,
       faultMode,
-      severity
+      severity,
+      resolved: false
     };
   }
 

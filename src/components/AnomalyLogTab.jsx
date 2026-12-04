@@ -1,7 +1,7 @@
-import { NODE_CONFIGS } from '../constants/nodes';
 import { AlertTriangle, Download, FileJson, Filter, Trash2 } from './Icons';
 
 export default function AnomalyLogTab({
+  nodes,
   zThreshold,
   filteredAnomalies,
   logNodeFilter,
@@ -56,7 +56,7 @@ export default function AnomalyLogTab({
             <Filter className="w-3.5 h-3.5 text-emerald-400" />
             Filter Node:
           </span>
-          {['ALL', ...Object.keys(NODE_CONFIGS)].map((nodeKey) => (
+          {['ALL', ...Object.keys(nodes)].map((nodeKey) => (
             <button
               key={nodeKey}
               onClick={() => setLogNodeFilter(nodeKey)}

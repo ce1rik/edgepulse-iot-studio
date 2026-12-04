@@ -19,6 +19,8 @@ export default function TelemetryChart({
   tempOls,
   zThreshold,
   setZThreshold,
+  windowSize,
+  setWindowSize,
   chartMetric,
   setChartMetric,
   showOlsLine,
@@ -154,18 +156,37 @@ export default function TelemetryChart({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <label className="text-slate-400">Z-Threshold:</label>
-            <input
-              type="range"
-              min="1.5"
-              max="3.5"
-              step="0.1"
-              value={zThreshold}
-              onChange={(e) => setZThreshold(parseFloat(e.target.value))}
-              className="w-24 accent-emerald-500 cursor-pointer"
-            />
-            <span className="text-emerald-400 font-bold">{zThreshold.toFixed(1)}σ</span>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1 text-slate-400">
+              <span>N:</span>
+              {[20, 40, 60].map((size) => (
+                <button
+                  key={size}
+                  onClick={() => setWindowSize(size)}
+                  className={`px-1.5 py-0.5 rounded transition-colors ${
+                    windowSize === size
+                      ? 'bg-slate-800 text-emerald-400 font-semibold border border-slate-700'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {size}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-slate-400">Z:</label>
+              <input
+                type="range"
+                min="1.5"
+                max="3.5"
+                step="0.1"
+                value={zThreshold}
+                onChange={(e) => setZThreshold(parseFloat(e.target.value))}
+                className="w-20 sm:w-24 accent-emerald-500 cursor-pointer"
+              />
+              <span className="text-emerald-400 font-bold">{zThreshold.toFixed(1)}σ</span>
+            </div>
           </div>
         </div>
 

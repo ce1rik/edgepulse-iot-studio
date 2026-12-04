@@ -4,12 +4,14 @@ import {
   gaussianRandom,
   formatTimeLabel,
   generateInitialHistory,
+  generateNodeHistory,
   createInitialAnomalyLogs,
   computeStats,
   computeOLS,
   evaluateTelemetryFrame
 } from './utils/analytics';
 import { generateFirmwareCode, generateSupabaseSchema } from './utils/generators';
+import { playCriticalBeep } from './utils/audioAlert';
 import {
   fetchRecentTelemetry,
   pushTelemetryPoints,
@@ -30,6 +32,7 @@ import {
   Minus,
   Pause,
   Play,
+  Plus,
   Radio,
   RotateCcw,
   Server,
@@ -39,17 +42,36 @@ import {
   TrendingDown,
   TrendingUp,
   Usb,
+  Volume2,
+  VolumeX,
   Wifi,
+  X,
   Zap
 } from './components/Icons';
 import SerialDrawer from './components/SerialDrawer';
 import TelemetryChart from './components/TelemetryChart';
+import NodeSparkline from './components/NodeSparkline';
 import AnomalyLogTab from './components/AnomalyLogTab';
 import FirmwareTab from './components/FirmwareTab';
 import SchemaTab from './components/SchemaTab';
 import SupabaseModal from './components/SupabaseModal';
+import AddNodeModal from './components/AddNodeModal';
 
 const SUPABASE_STORAGE_KEY = 'edgepulse_supabase_v1';
+const CUSTOM_NODES_STORAGE_KEY = 'edgepulse_custom_nodes_v1';
+const MAX_HISTORY_POINTS = 60;
+
+function loadInitialNodes() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_NODES_STORAGE_KEY);
+    if (!raw) return { ...NODE_CONFIGS };
+    const customNodes = JSON.parse(raw);
+    if (!customNodes || typeof customNodes !== 'object') return { ...NODE_CONFIGS };
+    return { ...NODE_CONFIGS, ...customNodes };
+  } catch {
+    return { ...NODE_CONFIGS };
+  }
+}
 
 function loadSavedSupabaseConfig() {
   try {
@@ -70,13 +92,26 @@ function loadSavedSupabaseConfig() {
 }
 
 export default function App() {
+  const [nodes, setNodes] = useState(() => loadInitialNodes());
+  const nodesRef = useRef(nodes);
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+
   const [activeTab, setActiveTab] = useState('dashboard');
   const [selectedNodeId, setSelectedNodeId] = useState('ESP32-NODE-01');
   const [isRunning, setIsRunning] = useState(true);
   const [sampleRateMs, setSampleRateMs] = useState(500);
+  const [windowSize, setWindowSize] = useState(WINDOW_SIZE);
   const [zThreshold, setZThreshold] = useState(2.2);
   const [showOlsLine, setShowOlsLine] = useState(true);
   const [chartMetric, setChartMetric] = useState('dual');
+  const [soundAlerts, setSoundAlerts] = useState(false);
+  const soundAlertsRef = useRef(soundAlerts);
+  useEffect(() => {
+    soundAlertsRef.current = soundAlerts;
+  }, [soundAlerts]);
+  const [showAddNodeModal, setShowAddNodeModal] = useState(false);
 
   // Web Serial API & console state
   const [serialConnected, setSerialConnected] = useState(false);
@@ -104,13 +139,17 @@ export default function App() {
     selectedNodeRef.current = selectedNodeId;
   }, [selectedNodeId]);
 
-  const [nodeFaults, setNodeFaults] = useState({
-    'ESP32-NODE-01': { mode: 'NOMINAL', intensity: 0 },
-    'ESP32-NODE-02': { mode: 'NOMINAL', intensity: 0 },
-    'ESP32-NODE-03': { mode: 'NOMINAL', intensity: 0 }
+  const [nodeFaults, setNodeFaults] = useState(() => {
+    const initial = {};
+    Object.keys(loadInitialNodes()).forEach((id) => {
+      initial[id] = { mode: 'NOMINAL', intensity: 0 };
+    });
+    return initial;
   });
 
-  const [telemetryByNode, setTelemetryByNode] = useState(() => generateInitialHistory());
+  const [telemetryByNode, setTelemetryByNode] = useState(() =>
+    generateInitialHistory(loadInitialNodes())
+  );
   const telemetryRef = useRef(telemetryByNode);
   useEffect(() => {
     telemetryRef.current = telemetryByNode;
@@ -217,11 +256,12 @@ export default function App() {
       return 0;
     }
 
+    const currentNodes = nodesRef.current;
     const grouped = {};
     [...rows].reverse().forEach((row) => {
       const nodeId = row.node_id;
-      if (!NODE_CONFIGS[nodeId]) return;
-      const cfg = NODE_CONFIGS[nodeId];
+      if (!currentNodes[nodeId]) return;
+      const cfg = currentNodes[nodeId];
       const ts = new Date(row.created_at || Date.now());
       const temp = Number(row.temperature_c ?? cfg.nominalTemp);
       const power = Number(row.power_w ?? cfg.nominalPower);
@@ -255,12 +295,107 @@ export default function App() {
 
     const nextHistory = { ...telemetryRef.current };
     Object.entries(grouped).forEach(([nodeId, pts]) => {
-      nextHistory[nodeId] = pts.slice(-WINDOW_SIZE);
+      nextHistory[nodeId] = pts.slice(-MAX_HISTORY_POINTS);
     });
     telemetryRef.current = nextHistory;
     setTelemetryByNode(nextHistory);
     setSupabaseSync((prev) => ({ ...prev, connected: true, lastError: null }));
     return rows.length;
+  }, []);
+
+  const persistCustomNodes = useCallback((nextNodes) => {
+    const customOnly = {};
+    Object.entries(nextNodes).forEach(([id, cfg]) => {
+      if (cfg.isCustom) customOnly[id] = cfg;
+    });
+    try {
+      localStorage.setItem(CUSTOM_NODES_STORAGE_KEY, JSON.stringify(customOnly));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleAddNode = useCallback(
+    (nodeCfg) => {
+      const nextNodes = { ...nodesRef.current, [nodeCfg.id]: nodeCfg };
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      persistCustomNodes(nextNodes);
+
+      const nextHistory = {
+        ...telemetryRef.current,
+        [nodeCfg.id]: generateNodeHistory(nodeCfg, 35)
+      };
+      telemetryRef.current = nextHistory;
+      setTelemetryByNode(nextHistory);
+
+      setNodeFaults((prev) => ({
+        ...prev,
+        [nodeCfg.id]: { mode: 'NOMINAL', intensity: 0 }
+      }));
+      setSelectedNodeId(nodeCfg.id);
+      setFwConfig((prev) => ({ ...prev, nodeId: nodeCfg.id }));
+    },
+    [persistCustomNodes]
+  );
+
+  const handleRemoveNode = useCallback(
+    (nodeId) => {
+      const current = nodesRef.current;
+      if (!current[nodeId]?.isCustom) return;
+
+      const nextNodes = { ...current };
+      delete nextNodes[nodeId];
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      persistCustomNodes(nextNodes);
+
+      const nextHistory = { ...telemetryRef.current };
+      delete nextHistory[nodeId];
+      telemetryRef.current = nextHistory;
+      setTelemetryByNode(nextHistory);
+
+      setNodeFaults((prev) => {
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+
+      if (selectedNodeRef.current === nodeId) {
+        const fallbackId = Object.keys(nextNodes)[0] || 'ESP32-NODE-01';
+        setSelectedNodeId(fallbackId);
+        setFwConfig((prev) => ({ ...prev, nodeId: fallbackId }));
+      }
+    },
+    [persistCustomNodes]
+  );
+
+  // Keyboard shortcuts: Space (pause/resume), 1-9 (switch node), M (serial monitor)
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+        return;
+      }
+      if (document.querySelector('dialog[open]')) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setIsRunning((r) => !r);
+      } else if (e.key === 'm' || e.key === 'M') {
+        setShowSerialDrawer((s) => !s);
+      } else if (/^[1-9]$/.test(e.key)) {
+        const ids = Object.keys(nodesRef.current);
+        const idx = Number(e.key) - 1;
+        if (ids[idx]) {
+          setSelectedNodeId(ids[idx]);
+          setFwConfig((prev) => ({ ...prev, nodeId: ids[idx] }));
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   // Clean up any open Web Serial connection on unmount
@@ -307,12 +442,14 @@ export default function App() {
 
       try {
         const parsed = JSON.parse(trimmed);
+        const currentNodes = nodesRef.current;
         const targetNodeId =
-          parsed.node_id && NODE_CONFIGS[parsed.node_id]
+          parsed.node_id && currentNodes[parsed.node_id]
             ? parsed.node_id
             : selectedNodeRef.current;
 
-        const cfg = NODE_CONFIGS[targetNodeId];
+        const cfg = currentNodes[targetNodeId];
+        if (!cfg) return;
         const prevHistory = telemetryRef.current;
         const nodeHistory = prevHistory[targetNodeId] || [];
 
@@ -325,6 +462,7 @@ export default function App() {
 
         const { point, anomaly } = evaluateTelemetryFrame({
           nodeId: targetNodeId,
+          nodeCfg: cfg,
           nodeHistory,
           reading: {
             seq: parsed.seq,
@@ -343,7 +481,7 @@ export default function App() {
 
         const nextHistory = {
           ...prevHistory,
-          [targetNodeId]: [...nodeHistory.slice(-(WINDOW_SIZE - 1)), point]
+          [targetNodeId]: [...nodeHistory.slice(-(MAX_HISTORY_POINTS - 1)), point]
         };
         telemetryRef.current = nextHistory;
         setTelemetryByNode(nextHistory);
@@ -354,6 +492,9 @@ export default function App() {
 
         setSerialPacketCount((c) => c + 1);
         if (anomaly) {
+          if (soundAlertsRef.current && anomaly.severity === 'CRITICAL') {
+            playCriticalBeep();
+          }
           setAnomalyLogs((prev) => [anomaly, ...prev].slice(0, 120));
         }
       } catch (err) {
@@ -451,12 +592,13 @@ export default function App() {
       const updatedHistory = { ...prevHistory };
       const newAnomalies = [];
 
-      Object.keys(NODE_CONFIGS).forEach((nodeId) => {
+      const currentNodes = nodesRef.current;
+      Object.keys(currentNodes).forEach((nodeId) => {
         if (serialConnected && nodeId === selectedNodeRef.current) {
           return;
         }
 
-        const cfg = NODE_CONFIGS[nodeId];
+        const cfg = currentNodes[nodeId];
         const nodeHistory = prevHistory[nodeId] || [];
         const lastPoint = nodeHistory[nodeHistory.length - 1];
         const currentFault = faultRef.current[nodeId] || { mode: 'NOMINAL', intensity: 0 };
@@ -490,6 +632,7 @@ export default function App() {
 
         const { point, anomaly } = evaluateTelemetryFrame({
           nodeId,
+          nodeCfg: cfg,
           nodeHistory,
           reading: {
             temp: nextTemp,
@@ -503,7 +646,7 @@ export default function App() {
           now
         });
 
-        updatedHistory[nodeId] = [...nodeHistory.slice(-(WINDOW_SIZE - 1)), point];
+        updatedHistory[nodeId] = [...nodeHistory.slice(-(MAX_HISTORY_POINTS - 1)), point];
         if (supabaseConfigRef.current.autoPush) {
           pendingPushRef.current.push(point);
         }
@@ -516,6 +659,12 @@ export default function App() {
       setTelemetryByNode(updatedHistory);
 
       if (newAnomalies.length > 0) {
+        if (
+          soundAlertsRef.current &&
+          newAnomalies.some((item) => item.severity === 'CRITICAL')
+        ) {
+          playCriticalBeep();
+        }
         setAnomalyLogs((prev) => [...newAnomalies, ...prev].slice(0, 120));
       }
     }, sampleRateMs);
@@ -523,10 +672,10 @@ export default function App() {
     return () => clearInterval(timer);
   }, [isRunning, sampleRateMs, serialConnected]);
 
-  const activeNodeCfg = NODE_CONFIGS[selectedNodeId];
+  const activeNodeCfg = nodes[selectedNodeId] || Object.values(nodes)[0];
   const activeSeries = useMemo(
-    () => telemetryByNode[selectedNodeId] ?? [],
-    [telemetryByNode, selectedNodeId]
+    () => (telemetryByNode[selectedNodeId] ?? []).slice(-windowSize),
+    [telemetryByNode, selectedNodeId, windowSize]
   );
   const latestPoint = activeSeries[activeSeries.length - 1] || {};
   const activeFault = nodeFaults[selectedNodeId]?.mode || 'NOMINAL';
@@ -633,7 +782,7 @@ export default function App() {
       exportedAt: new Date().toISOString(),
       project: 'EdgePulse — ESP32 Telemetry & Anomaly Analytics Studio',
       zScoreThreshold: zThreshold,
-      nodes: NODE_CONFIGS,
+      nodes,
       telemetryWindow: telemetryByNode,
       anomalyEvents: anomalyLogs
     };
@@ -745,6 +894,23 @@ export default function App() {
                     ? `DB (${supabaseSync.pushedCount})`
                     : 'Supabase'}
                 </span>
+              </button>
+
+              <button
+                onClick={() => setSoundAlerts((s) => !s)}
+                className={`p-1.5 rounded-md transition-colors ${
+                  soundAlerts
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title={
+                  soundAlerts
+                    ? 'Critical anomaly audio alert enabled (click to mute)'
+                    : 'Enable audio chime on critical anomalies'
+                }
+                aria-label="Toggle critical anomaly audio alerts"
+              >
+                {soundAlerts ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
               </button>
             </div>
 
@@ -868,12 +1034,22 @@ export default function App() {
       <section className="bg-slate-900/40 border-b border-slate-800/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-            <span className="text-xs font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5 mr-1">
-              <Server className="w-3.5 h-3.5 text-emerald-400" />
-              Edge Nodes:
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1">
-              {Object.values(NODE_CONFIGS).map((node) => {
+            <div className="flex items-center justify-between sm:justify-start gap-2 mr-1">
+              <span className="text-xs font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Server className="w-3.5 h-3.5 text-emerald-400" />
+                Edge Nodes:
+              </span>
+              <button
+                onClick={() => setShowAddNodeModal(true)}
+                className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-mono bg-slate-900 hover:bg-slate-800 text-emerald-400 border border-slate-700 transition-colors"
+                title="Add custom ESP32 node"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add</span>
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2 flex-1">
+              {Object.values(nodes).map((node) => {
                 const nodeSeries = telemetryByNode[node.id] || [];
                 const lastPt = nodeSeries[nodeSeries.length - 1];
                 const fault = nodeFaults[node.id]?.mode || 'NOMINAL';
@@ -881,49 +1057,69 @@ export default function App() {
                 const hasAlert = (lastPt?.maxAbsZ || 0) >= zThreshold;
 
                 return (
-                  <button
+                  <div
                     key={node.id}
-                    onClick={() => {
-                      setSelectedNodeId(node.id);
-                      setFwConfig((prev) => ({ ...prev, nodeId: node.id }));
-                    }}
-                    className={`text-left px-3 py-2 rounded-lg border transition-all flex items-center justify-between gap-3 ${
+                    className={`relative rounded-lg border transition-all flex items-center ${
                       isSelected
                         ? 'bg-slate-900 border-emerald-500/60 shadow-md shadow-emerald-500/5'
                         : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            hasAlert
-                              ? 'bg-rose-500 animate-ping'
-                              : fault !== 'NOMINAL'
-                              ? 'bg-amber-400'
-                              : 'bg-emerald-400'
-                          }`}
-                        />
-                        <span className="font-mono text-xs font-bold text-white truncate">
-                          {node.id}
-                        </span>
+                    <button
+                      onClick={() => {
+                        setSelectedNodeId(node.id);
+                        setFwConfig((prev) => ({ ...prev, nodeId: node.id }));
+                      }}
+                      className="text-left px-3 py-2 flex items-center justify-between gap-3 min-w-[205px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              hasAlert
+                                ? 'bg-rose-500 animate-ping'
+                                : fault !== 'NOMINAL'
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400'
+                            }`}
+                          />
+                          <span className="font-mono text-xs font-bold text-white truncate">
+                            {node.id}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 truncate mt-0.5 max-w-[115px]">
+                          {node.name}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-400 truncate mt-0.5">{node.name}</p>
-                    </div>
 
-                    <div className="text-right font-mono shrink-0">
-                      <div
-                        className={`text-xs font-bold ${
-                          hasAlert ? 'text-rose-400' : 'text-emerald-400'
-                        }`}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <NodeSparkline points={nodeSeries} isAlert={hasAlert} />
+                        <div className="text-right font-mono">
+                          <div
+                            className={`text-xs font-bold ${
+                              hasAlert ? 'text-rose-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {lastPt ? `${lastPt.temp.toFixed(1)}°C` : '--'}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {lastPt ? `${lastPt.power.toFixed(0)}W` : '--'}
+                          </div>
+                        </div>
+                      </div>
+                    </button>
+
+                    {node.isCustom && (
+                      <button
+                        onClick={() => handleRemoveNode(node.id)}
+                        aria-label={`Remove ${node.id}`}
+                        title={`Remove ${node.id}`}
+                        className="pr-2 py-2 text-slate-500 hover:text-rose-400 transition-colors"
                       >
-                        {lastPt ? `${lastPt.temp.toFixed(1)}°C` : '--'}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {lastPt ? `${lastPt.power.toFixed(0)}W` : '--'}
-                      </div>
-                    </div>
-                  </button>
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -1129,6 +1325,8 @@ export default function App() {
                 tempOls={tempOls}
                 zThreshold={zThreshold}
                 setZThreshold={setZThreshold}
+                windowSize={windowSize}
+                setWindowSize={setWindowSize}
                 chartMetric={chartMetric}
                 setChartMetric={setChartMetric}
                 showOlsLine={showOlsLine}
@@ -1258,6 +1456,7 @@ export default function App() {
 
         {activeTab === 'anomalies' && (
           <AnomalyLogTab
+            nodes={nodes}
             zThreshold={zThreshold}
             filteredAnomalies={filteredAnomalies}
             logNodeFilter={logNodeFilter}
@@ -1272,6 +1471,7 @@ export default function App() {
 
         {activeTab === 'firmware' && (
           <FirmwareTab
+            nodes={nodes}
             fwConfig={fwConfig}
             setFwConfig={setFwConfig}
             generatedFirmwareCode={generatedFirmwareCode}
@@ -1299,6 +1499,13 @@ export default function App() {
         syncStatus={supabaseSync}
         onTestConnection={handleTestSupabase}
         onPullHistory={handlePullSupabaseHistory}
+      />
+
+      <AddNodeModal
+        open={showAddNodeModal}
+        onClose={() => setShowAddNodeModal(false)}
+        existingIds={Object.keys(nodes)}
+        onAddNode={handleAddNode}
       />
     </div>
   );

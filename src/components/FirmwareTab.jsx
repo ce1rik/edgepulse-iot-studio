@@ -1,7 +1,7 @@
-import { NODE_CONFIGS } from '../constants/nodes';
 import { Check, Copy, Cpu, Download } from './Icons';
 
 export default function FirmwareTab({
+  nodes,
   fwConfig,
   setFwConfig,
   generatedFirmwareCode,
@@ -30,9 +30,9 @@ export default function FirmwareTab({
               onChange={(e) => setFwConfig({ ...fwConfig, nodeId: e.target.value })}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white"
             >
-              {Object.keys(NODE_CONFIGS).map((id) => (
+              {Object.keys(nodes).map((id) => (
                 <option key={id} value={id}>
-                  {id} — {NODE_CONFIGS[id].name}
+                  {id} — {nodes[id].name}
                 </option>
               ))}
             </select>
