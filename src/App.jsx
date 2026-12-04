@@ -41,6 +41,7 @@ import {
   Terminal,
   TrendingDown,
   TrendingUp,
+  Upload,
   Usb,
   Volume2,
   VolumeX,
@@ -134,6 +135,7 @@ export default function App() {
   const serialPortRef = useRef(null);
   const serialReaderRef = useRef(null);
   const keepReadingRef = useRef(false);
+  const importInputRef = useRef(null);
   const selectedNodeRef = useRef(selectedNodeId);
   useEffect(() => {
     selectedNodeRef.current = selectedNodeId;
@@ -442,6 +444,9 @@ export default function App() {
 
       try {
         const parsed = JSON.parse(trimmed);
+        if (parsed.ack) {
+          return;
+        }
         const currentNodes = nodesRef.current;
         const targetNodeId =
           parsed.node_id && currentNodes[parsed.node_id]
@@ -582,6 +587,34 @@ export default function App() {
       setSerialConnected(false);
     }
   }, [baudRate, appendSerialConsole, ingestSerialLine]);
+
+  const sendSerialCommand = useCallback(
+    async (commandText) => {
+      const payload = (commandText || '').trim();
+      if (!payload) return;
+
+      appendSerialConsole('TX', payload);
+
+      const port = serialPortRef.current;
+      if (!port || !port.writable) {
+        appendSerialConsole(
+          'SYS',
+          'No physical COM port open — command logged locally. Connect an ESP32 over USB to transmit.'
+        );
+        return;
+      }
+
+      const writer = port.writable.getWriter();
+      try {
+        await writer.write(new TextEncoder().encode(`${payload}\n`));
+      } catch (err) {
+        appendSerialConsole('ERR', `TX write failed: ${err.message}`);
+      } finally {
+        writer.releaseLock();
+      }
+    },
+    [appendSerialConsole]
+  );
 
   useEffect(() => {
     if (!isRunning) return;
@@ -791,6 +824,63 @@ export default function App() {
       `edgepulse_dataset_${Date.now()}.json`,
       'application/json'
     );
+  };
+
+  const handleImportDatasetJSON = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    event.target.value = '';
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (!parsed.telemetryWindow || typeof parsed.telemetryWindow !== 'object') {
+          throw new Error('Missing telemetryWindow in JSON snapshot.');
+        }
+
+        const nextNodes =
+          parsed.nodes && typeof parsed.nodes === 'object'
+            ? { ...NODE_CONFIGS, ...parsed.nodes }
+            : nodesRef.current;
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+
+        const nextHistory = { ...telemetryRef.current };
+        let totalPoints = 0;
+        Object.entries(parsed.telemetryWindow).forEach(([nodeId, pts]) => {
+          if (Array.isArray(pts) && pts.length > 0) {
+            nextHistory[nodeId] = pts.slice(-MAX_HISTORY_POINTS);
+            totalPoints += nextHistory[nodeId].length;
+          }
+        });
+        telemetryRef.current = nextHistory;
+        setTelemetryByNode(nextHistory);
+
+        if (Array.isArray(parsed.anomalyEvents)) {
+          setAnomalyLogs(
+            parsed.anomalyEvents.map((ev) => ({ resolved: false, ...ev })).slice(0, 120)
+          );
+        }
+        if (typeof parsed.zScoreThreshold === 'number') {
+          setZThreshold(parsed.zScoreThreshold);
+        }
+
+        const firstNode = Object.keys(parsed.telemetryWindow)[0];
+        if (firstNode && nextNodes[firstNode]) {
+          setSelectedNodeId(firstNode);
+          setFwConfig((prev) => ({ ...prev, nodeId: firstNode }));
+        }
+
+        setIsRunning(false);
+        setExportToast(`Imported ${totalPoints} frames (stream paused)`);
+        setTimeout(() => setExportToast(null), 3200);
+      } catch (err) {
+        setExportToast(`Import failed: ${err.message}`);
+        setTimeout(() => setExportToast(null), 3500);
+      }
+    };
+    reader.readAsText(file);
   };
 
   const tempBandLow = tempStats.mean - zThreshold * tempStats.std;
@@ -1027,7 +1117,9 @@ export default function App() {
           setCustomJsonPacket={setCustomJsonPacket}
           selectedNodeId={selectedNodeId}
           activeNodeCfg={activeNodeCfg}
+          zThreshold={zThreshold}
           ingestSerialLine={ingestSerialLine}
+          onSendCommand={sendSerialCommand}
         />
       )}
 
@@ -1386,20 +1478,28 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="pt-1 flex items-center gap-2">
+                    <div className="pt-1 flex flex-wrap items-center gap-2">
                       <button
                         onClick={handleExportTelemetryCSV}
                         className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-mono font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 transition-colors cursor-pointer"
                       >
                         <FileSpreadsheet className="w-3.5 h-3.5" />
-                        <span>Export CSV</span>
+                        <span>CSV</span>
                       </button>
                       <button
                         onClick={handleExportDatasetJSON}
                         className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-mono font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
                       >
                         <FileJson className="w-3.5 h-3.5" />
-                        <span>Export JSON</span>
+                        <span>JSON</span>
+                      </button>
+                      <button
+                        onClick={() => importInputRef.current?.click()}
+                        className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-mono font-semibold bg-slate-950 text-cyan-300 hover:bg-slate-800 border border-slate-700 transition-colors cursor-pointer"
+                        title="Import a previously exported EdgePulse JSON dataset"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Import</span>
                       </button>
                     </div>
                   </div>
@@ -1506,6 +1606,14 @@ export default function App() {
         onClose={() => setShowAddNodeModal(false)}
         existingIds={Object.keys(nodes)}
         onAddNode={handleAddNode}
+      />
+
+      <input
+        ref={importInputRef}
+        type="file"
+        accept="application/json,.json"
+        onChange={handleImportDatasetJSON}
+        className="hidden"
       />
     </div>
   );

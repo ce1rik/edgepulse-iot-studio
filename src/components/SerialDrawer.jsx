@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Send, Usb } from './Icons';
 
 export default function SerialDrawer({
@@ -14,8 +15,17 @@ export default function SerialDrawer({
   setCustomJsonPacket,
   selectedNodeId,
   activeNodeCfg,
-  ingestSerialLine
+  zThreshold,
+  ingestSerialLine,
+  onSendCommand
 }) {
+  const [txInput, setTxInput] = useState('{"cmd":"PING"}');
+
+  const handleTxSubmit = (e) => {
+    e.preventDefault();
+    if (!txInput.trim()) return;
+    onSendCommand(txInput.trim());
+  };
   return (
     <section className="bg-slate-950 border-b border-cyan-500/30 shadow-inner">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 space-y-3">
@@ -101,30 +111,81 @@ export default function SerialDrawer({
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-lg p-3 font-mono text-xs h-36 overflow-y-auto space-y-1">
-            {serialConsoleLines.length === 0 ? (
-              <div className="text-slate-500 text-center py-10">
-                Waiting for incoming serial frames...
-              </div>
-            ) : (
-              serialConsoleLines.map((line) => (
-                <div key={line.id} className="flex items-start gap-2 leading-relaxed">
-                  <span className="text-slate-500 shrink-0">{line.time}</span>
-                  <span
-                    className={`px-1.5 rounded text-[10px] font-bold shrink-0 ${
-                      line.type === 'RX'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : line.type === 'ERR'
-                        ? 'bg-rose-500/20 text-rose-300'
-                        : 'bg-cyan-500/20 text-cyan-300'
-                    }`}
-                  >
-                    {line.type}
-                  </span>
-                  <span className="text-slate-200 break-all">{line.text}</span>
+          <div className="lg:col-span-7 flex flex-col gap-2">
+            <div className="bg-slate-900/90 border border-slate-800 rounded-lg p-3 font-mono text-xs h-36 overflow-y-auto space-y-1">
+              {serialConsoleLines.length === 0 ? (
+                <div className="text-slate-500 text-center py-10">
+                  Waiting for incoming serial frames...
                 </div>
-              ))
-            )}
+              ) : (
+                serialConsoleLines.map((line) => (
+                  <div key={line.id} className="flex items-start gap-2 leading-relaxed">
+                    <span className="text-slate-500 shrink-0">{line.time}</span>
+                    <span
+                      className={`px-1.5 rounded text-[10px] font-bold shrink-0 ${
+                        line.type === 'RX'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : line.type === 'TX'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : line.type === 'ERR'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-cyan-500/20 text-cyan-300'
+                      }`}
+                    >
+                      {line.type}
+                    </span>
+                    <span className="text-slate-200 break-all">{line.text}</span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form
+              onSubmit={handleTxSubmit}
+              className="bg-slate-900/90 border border-slate-800 rounded-lg p-2 flex flex-wrap items-center gap-2 font-mono text-xs"
+            >
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSendCommand('{"cmd":"PING"}')}
+                  className="px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 text-amber-300 border border-slate-800 transition-colors"
+                >
+                  PING
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSendCommand(
+                      JSON.stringify({ cmd: 'SET_THRESHOLD', z: Number(zThreshold.toFixed(2)) })
+                    )
+                  }
+                  className="px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 text-amber-300 border border-slate-800 transition-colors"
+                >
+                  SYNC Z ({zThreshold.toFixed(1)}σ)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendCommand('{"cmd":"REBOOT"}')}
+                  className="px-2 py-1 rounded bg-slate-950 hover:bg-rose-950/60 text-rose-300 border border-slate-800 transition-colors"
+                >
+                  REBOOT
+                </button>
+              </div>
+              <input
+                type="text"
+                value={txInput}
+                onChange={(e) => setTxInput(e.target.value)}
+                placeholder='{"cmd":"PING"}'
+                className="flex-1 min-w-[140px] bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-xs text-amber-200 focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="submit"
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-semibold transition-colors"
+              >
+                <Send className="w-3 h-3" />
+                <span>Send TX</span>
+              </button>
+            </form>
           </div>
 
           <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-lg p-3 flex flex-col justify-between gap-2">

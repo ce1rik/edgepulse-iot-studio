@@ -42,6 +42,7 @@ float tempBuffer[WINDOW_SIZE];
 int bufferIndex = 0;
 int sampleCount = 0;
 float lastValidTemp = 25.0f;
+float activeZThreshold = Z_SCORE_THRESHOLD;
 unsigned long lastTelemetryTick = 0;
 unsigned long packetSequence = 0;
 
@@ -104,7 +105,34 @@ void setup() {
   }
 }
 
+void handleSerialCommands() {
+  if (!Serial.available()) return;
+  String line = Serial.readStringUntil('\\n');
+  line.trim();
+  if (!line.startsWith("{")) return;
+
+  StaticJsonDocument<192> cmdDoc;
+  if (deserializeJson(cmdDoc, line)) return;
+
+  const char* cmd = cmdDoc["cmd"] | "";
+  if (strcmp(cmd, "PING") == 0) {
+    Serial.printf("{\\"ack\\":\\"PONG\\",\\"node_id\\":\\"%s\\",\\"z_threshold\\":%.2f}\\n", NODE_ID, activeZThreshold);
+  } else if (strcmp(cmd, "SET_THRESHOLD") == 0 && cmdDoc.containsKey("z")) {
+    float nextZ = cmdDoc["z"].as<float>();
+    if (nextZ >= 1.0f && nextZ <= 5.0f) {
+      activeZThreshold = nextZ;
+      Serial.printf("{\\"ack\\":\\"THRESHOLD_UPDATED\\",\\"z_threshold\\":%.2f}\\n", activeZThreshold);
+    }
+  } else if (strcmp(cmd, "REBOOT") == 0) {
+    Serial.println("{\\"ack\\":\\"REBOOTING\\"}");
+    delay(150);
+    ESP.restart();
+  }
+}
+
 void loop() {
+  handleSerialCommands();
+
   unsigned long now = millis();
   if (now - lastTelemetryTick < SAMPLE_INTERVAL) return;
   lastTelemetryTick = now;
@@ -122,7 +150,7 @@ void loop() {
   float rollingMean = 0.0f, rollingStd = 1.0f;
   computeRollingStats(tempBuffer, sampleCount, rollingMean, rollingStd);
   float tempZScore = (temperature - rollingMean) / rollingStd;
-  bool isAnomaly = fabs(tempZScore) >= Z_SCORE_THRESHOLD;
+  bool isAnomaly = fabs(tempZScore) >= activeZThreshold;
 
   tempBuffer[bufferIndex] = temperature;
   bufferIndex = (bufferIndex + 1) % WINDOW_SIZE;
