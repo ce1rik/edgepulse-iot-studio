@@ -1170,17 +1170,31 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_brin_created
 CREATE INDEX IF NOT EXISTS idx_anomaly_events_severity
     ON public.anomaly_events (node_id, severity, detected_at DESC);
 
--- Automatically log an anomaly event whenever |z_score| crosses the threshold
-CREATE OR REPLACE FUNCTION public.fn_audit_telemetry_anomaly()
+-- Flag anomalous rows before insert, then insert audit records after insert
+-- so the telemetry_id foreign key resolves cleanly.
+CREATE OR REPLACE FUNCTION public.fn_flag_telemetry_anomaly()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+    IF ABS(NEW.z_score) >= ${zThreshold.toFixed(2)} THEN
+        NEW.is_anomaly := TRUE;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_log_telemetry_anomaly()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
     v_severity VARCHAR(16);
 BEGIN
     IF ABS(NEW.z_score) >= ${zThreshold.toFixed(2)} THEN
-        NEW.is_anomaly := TRUE;
         v_severity := CASE WHEN ABS(NEW.z_score) >= ${(zThreshold + 0.8).toFixed(2)} THEN 'CRITICAL' ELSE 'WARNING' END;
 
         INSERT INTO public.anomaly_events (
@@ -1200,22 +1214,32 @@ END;
 $$;
 
 DROP TRIGGER IF EXISTS trg_telemetry_anomaly_check ON public.telemetry_logs;
-CREATE TRIGGER trg_telemetry_anomaly_check
+DROP TRIGGER IF EXISTS trg_telemetry_flag_anomaly ON public.telemetry_logs;
+CREATE TRIGGER trg_telemetry_flag_anomaly
     BEFORE INSERT ON public.telemetry_logs
     FOR EACH ROW
-    EXECUTE FUNCTION public.fn_audit_telemetry_anomaly();
+    EXECUTE FUNCTION public.fn_flag_telemetry_anomaly();
+
+DROP TRIGGER IF EXISTS trg_telemetry_log_anomaly ON public.telemetry_logs;
+CREATE TRIGGER trg_telemetry_log_anomaly
+    AFTER INSERT ON public.telemetry_logs
+    FOR EACH ROW
+    EXECUTE FUNCTION public.fn_log_telemetry_anomaly();
 
 ALTER TABLE public.telemetry_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.anomaly_events ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Allow public read access to telemetry_logs" ON public.telemetry_logs;
 CREATE POLICY "Allow public read access to telemetry_logs"
     ON public.telemetry_logs FOR SELECT
     USING (true);
 
+DROP POLICY IF EXISTS "Allow edge device telemetry ingestion" ON public.telemetry_logs;
 CREATE POLICY "Allow edge device telemetry ingestion"
     ON public.telemetry_logs FOR INSERT
     WITH CHECK (node_id LIKE 'ESP32-NODE-%');
 
+DROP POLICY IF EXISTS "Allow public read access to anomaly_events" ON public.anomaly_events;
 CREATE POLICY "Allow public read access to anomaly_events"
     ON public.anomaly_events FOR SELECT
     USING (true);

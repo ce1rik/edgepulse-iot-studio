@@ -46,17 +46,32 @@ CREATE INDEX IF NOT EXISTS idx_telemetry_brin_created
 CREATE INDEX IF NOT EXISTS idx_anomaly_events_severity
     ON public.anomaly_events (node_id, severity, detected_at DESC);
 
--- 4. PL/pgSQL Trigger Function for Automated Server-Side Anomaly Auditing
-CREATE OR REPLACE FUNCTION public.fn_audit_telemetry_anomaly()
+-- 4. PL/pgSQL Triggers for Automated Server-Side Anomaly Auditing
+-- Flag the incoming row before insert, then write the audit record after insert
+-- so the telemetry_id foreign key constraint resolves cleanly.
+CREATE OR REPLACE FUNCTION public.fn_flag_telemetry_anomaly()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+    IF ABS(NEW.z_score) >= 2.20 THEN
+        NEW.is_anomaly := TRUE;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_log_telemetry_anomaly()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
     v_severity VARCHAR(16);
 BEGIN
     IF ABS(NEW.z_score) >= 2.20 THEN
-        NEW.is_anomaly := TRUE;
         v_severity := CASE WHEN ABS(NEW.z_score) >= 3.00 THEN 'CRITICAL' ELSE 'WARNING' END;
 
         INSERT INTO public.anomaly_events (
@@ -76,25 +91,33 @@ END;
 $$;
 
 DROP TRIGGER IF EXISTS trg_telemetry_anomaly_check ON public.telemetry_logs;
-CREATE TRIGGER trg_telemetry_anomaly_check
+DROP TRIGGER IF EXISTS trg_telemetry_flag_anomaly ON public.telemetry_logs;
+CREATE TRIGGER trg_telemetry_flag_anomaly
     BEFORE INSERT ON public.telemetry_logs
     FOR EACH ROW
-    EXECUTE FUNCTION public.fn_audit_telemetry_anomaly();
+    EXECUTE FUNCTION public.fn_flag_telemetry_anomaly();
+
+DROP TRIGGER IF EXISTS trg_telemetry_log_anomaly ON public.telemetry_logs;
+CREATE TRIGGER trg_telemetry_log_anomaly
+    AFTER INSERT ON public.telemetry_logs
+    FOR EACH ROW
+    EXECUTE FUNCTION public.fn_log_telemetry_anomaly();
 
 -- 5. Row-Level Security (RLS) Policies
 ALTER TABLE public.telemetry_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.anomaly_events ENABLE ROW LEVEL SECURITY;
 
--- Allow authenticated dashboard users to read live telemetry
+DROP POLICY IF EXISTS "Allow public read access to telemetry_logs" ON public.telemetry_logs;
 CREATE POLICY "Allow public read access to telemetry_logs"
     ON public.telemetry_logs FOR SELECT
     USING (true);
 
--- Allow ESP32 Edge Nodes (via service_role or IoT API key) to insert logs
+DROP POLICY IF EXISTS "Allow edge device telemetry ingestion" ON public.telemetry_logs;
 CREATE POLICY "Allow edge device telemetry ingestion"
     ON public.telemetry_logs FOR INSERT
     WITH CHECK (node_id LIKE 'ESP32-NODE-%');
 
+DROP POLICY IF EXISTS "Allow public read access to anomaly_events" ON public.anomaly_events;
 CREATE POLICY "Allow public read access to anomaly_events"
     ON public.anomaly_events FOR SELECT
     USING (true);
