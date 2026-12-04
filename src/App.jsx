@@ -11,9 +11,15 @@ import {
 } from './utils/analytics';
 import { generateFirmwareCode, generateSupabaseSchema } from './utils/generators';
 import {
+  fetchRecentTelemetry,
+  pushTelemetryPoints,
+  testSupabaseConnection
+} from './utils/supabaseClient';
+import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Cloud,
   Code2,
   Cpu,
   Database,
@@ -41,6 +47,27 @@ import TelemetryChart from './components/TelemetryChart';
 import AnomalyLogTab from './components/AnomalyLogTab';
 import FirmwareTab from './components/FirmwareTab';
 import SchemaTab from './components/SchemaTab';
+import SupabaseModal from './components/SupabaseModal';
+
+const SUPABASE_STORAGE_KEY = 'edgepulse_supabase_v1';
+
+function loadSavedSupabaseConfig() {
+  try {
+    const raw = localStorage.getItem(SUPABASE_STORAGE_KEY);
+    if (!raw) {
+      return { url: '', apiKey: '', autoPush: false, rememberKey: false };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      url: parsed.url || '',
+      apiKey: parsed.apiKey || '',
+      autoPush: Boolean(parsed.autoPush),
+      rememberKey: true
+    };
+  } catch {
+    return { url: '', apiKey: '', autoPush: false, rememberKey: false };
+  }
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -109,6 +136,19 @@ export default function App() {
   const [copiedId, setCopiedId] = useState(null);
   const [exportToast, setExportToast] = useState(null);
 
+  const [showSupabaseModal, setShowSupabaseModal] = useState(false);
+  const [supabaseConfig, setSupabaseConfig] = useState(() => loadSavedSupabaseConfig());
+  const [supabaseSync, setSupabaseSync] = useState({
+    connected: false,
+    pushedCount: 0,
+    lastError: null
+  });
+  const supabaseConfigRef = useRef(supabaseConfig);
+  useEffect(() => {
+    supabaseConfigRef.current = supabaseConfig;
+  }, [supabaseConfig]);
+  const pendingPushRef = useRef([]);
+
   const faultRef = useRef(nodeFaults);
   useEffect(() => {
     faultRef.current = nodeFaults;
@@ -118,6 +158,110 @@ export default function App() {
   useEffect(() => {
     zThresholdRef.current = zThreshold;
   }, [zThreshold]);
+
+  // Batch-flush queued frames to Supabase every 2s when auto-push is enabled
+  useEffect(() => {
+    if (!supabaseConfig.autoPush || !supabaseConfig.url || !supabaseConfig.apiKey) return;
+
+    const flushTimer = setInterval(async () => {
+      if (pendingPushRef.current.length === 0) return;
+      const batch = pendingPushRef.current.splice(0, 30);
+      try {
+        const pushed = await pushTelemetryPoints(
+          supabaseConfigRef.current.url,
+          supabaseConfigRef.current.apiKey,
+          batch
+        );
+        setSupabaseSync((prev) => ({
+          connected: true,
+          pushedCount: prev.pushedCount + pushed,
+          lastError: null
+        }));
+      } catch (err) {
+        setSupabaseSync((prev) => ({
+          ...prev,
+          connected: false,
+          lastError: err.message
+        }));
+      }
+    }, 2000);
+
+    return () => clearInterval(flushTimer);
+  }, [supabaseConfig.autoPush, supabaseConfig.url, supabaseConfig.apiKey]);
+
+  const handleSaveSupabaseConfig = useCallback((nextCfg) => {
+    setSupabaseConfig(nextCfg);
+    if (nextCfg.url) {
+      setFwConfig((prev) => ({ ...prev, supabaseUrl: nextCfg.url }));
+    }
+    try {
+      if (nextCfg.rememberKey) {
+        localStorage.setItem(SUPABASE_STORAGE_KEY, JSON.stringify(nextCfg));
+      } else {
+        localStorage.removeItem(SUPABASE_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const handleTestSupabase = useCallback(async (url, apiKey) => {
+    await testSupabaseConnection(url, apiKey);
+    setSupabaseSync((prev) => ({ ...prev, connected: true, lastError: null }));
+  }, []);
+
+  const handlePullSupabaseHistory = useCallback(async (url, apiKey) => {
+    const rows = await fetchRecentTelemetry(url, apiKey, 120);
+    if (!Array.isArray(rows) || rows.length === 0) {
+      setSupabaseSync((prev) => ({ ...prev, connected: true, lastError: null }));
+      return 0;
+    }
+
+    const grouped = {};
+    [...rows].reverse().forEach((row) => {
+      const nodeId = row.node_id;
+      if (!NODE_CONFIGS[nodeId]) return;
+      const cfg = NODE_CONFIGS[nodeId];
+      const ts = new Date(row.created_at || Date.now());
+      const temp = Number(row.temperature_c ?? cfg.nominalTemp);
+      const power = Number(row.power_w ?? cfg.nominalPower);
+      const voltage = Number(row.voltage_v ?? cfg.nominalVoltage);
+      const current = Number(row.current_a ?? power / Math.max(100, voltage));
+      const z = Number(row.z_score ?? 0);
+
+      if (!grouped[nodeId]) grouped[nodeId] = [];
+      grouped[nodeId].push({
+        seq: Number(row.seq || grouped[nodeId].length + 1),
+        timestamp: ts.toISOString(),
+        timeLabel: formatTimeLabel(ts),
+        nodeId,
+        temp,
+        power,
+        voltage,
+        current,
+        tempMean: Number(row.rolling_mean ?? cfg.nominalTemp),
+        tempStd: cfg.tempStdBase,
+        powerMean: cfg.nominalPower,
+        powerStd: cfg.powerStdBase,
+        tempZ: z,
+        powerZ: 0,
+        maxAbsZ: Math.abs(z),
+        isAnomaly: Boolean(row.is_anomaly),
+        faultMode: 'SUPABASE',
+        rssi: Number(row.rssi_dbm ?? cfg.baseRssi),
+        heapKB: Number(row.free_heap_kb ?? cfg.freeHeap)
+      });
+    });
+
+    const nextHistory = { ...telemetryRef.current };
+    Object.entries(grouped).forEach(([nodeId, pts]) => {
+      nextHistory[nodeId] = pts.slice(-WINDOW_SIZE);
+    });
+    telemetryRef.current = nextHistory;
+    setTelemetryByNode(nextHistory);
+    setSupabaseSync((prev) => ({ ...prev, connected: true, lastError: null }));
+    return rows.length;
+  }, []);
 
   // Clean up any open Web Serial connection on unmount
   useEffect(() => {
@@ -203,6 +347,10 @@ export default function App() {
         };
         telemetryRef.current = nextHistory;
         setTelemetryByNode(nextHistory);
+
+        if (supabaseConfigRef.current.autoPush) {
+          pendingPushRef.current.push(point);
+        }
 
         setSerialPacketCount((c) => c + 1);
         if (anomaly) {
@@ -356,6 +504,9 @@ export default function App() {
         });
 
         updatedHistory[nodeId] = [...nodeHistory.slice(-(WINDOW_SIZE - 1)), point];
+        if (supabaseConfigRef.current.autoPush) {
+          pendingPushRef.current.push(point);
+        }
         if (anomaly) {
           newAnomalies.push(anomaly);
         }
@@ -577,6 +728,23 @@ export default function App() {
               >
                 <Terminal className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Monitor</span>
+              </button>
+
+              <button
+                onClick={() => setShowSupabaseModal(true)}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono transition-colors ${
+                  supabaseConfig.autoPush && supabaseSync.connected
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'text-slate-400 hover:text-emerald-300'
+                }`}
+                title="Configure live Supabase PostgREST sync"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {supabaseConfig.autoPush && supabaseSync.connected
+                    ? `DB (${supabaseSync.pushedCount})`
+                    : 'Supabase'}
+                </span>
               </button>
             </div>
 
@@ -1122,6 +1290,16 @@ export default function App() {
           />
         )}
       </main>
+
+      <SupabaseModal
+        open={showSupabaseModal}
+        onClose={() => setShowSupabaseModal(false)}
+        config={supabaseConfig}
+        onSaveConfig={handleSaveSupabaseConfig}
+        syncStatus={supabaseSync}
+        onTestConnection={handleTestSupabase}
+        onPullHistory={handlePullSupabaseHistory}
+      />
     </div>
   );
 }
