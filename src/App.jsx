@@ -487,7 +487,7 @@ export default function App() {
     currentPin: 34,
     voltagePin: 35,
     statusLedPin: 2,
-    intervalMs: 1000,
+    intervalMs: 2000,
     zScoreAlertLimit: 2.2
   });
 
@@ -1003,52 +1003,68 @@ const char* NODE_ID       = "${fwConfig.nodeId}";
 #define PIN_ZMPT101B_ADC  ${fwConfig.voltagePin}
 #define PIN_STATUS_LED    ${fwConfig.statusLedPin}
 
-#define DHTTYPE           DHT22
-#define SAMPLE_INTERVAL   ${fwConfig.intervalMs}UL
-#define WINDOW_SIZE       25
-#define Z_SCORE_THRESHOLD ${Number(fwConfig.zScoreAlertLimit).toFixed(2)}f
+#define DHTTYPE             DHT22
+#define SAMPLE_INTERVAL     ${fwConfig.intervalMs}UL  // DHT22 requires >= 2s between reads
+#define WINDOW_SIZE         40
+#define Z_SCORE_THRESHOLD   ${Number(fwConfig.zScoreAlertLimit).toFixed(2)}f
+
+// 64 samples @ 260 us ~= 16.64 ms (one full 60 Hz AC mains cycle)
+#define ADC_SAMPLES         64
+#define ADC_SAMPLE_DELAY_US 260
+#define ADC_VREF            3.3f
+#define ADC_MAX             4095.0f
+#define ZMPT_CAL_FACTOR     440.0f  // Adjust against a multimeter for your ZMPT101B trim pot
+#define ACS712_SENSITIVITY  0.066f  // 66 mV/A for ACS712-30A
 
 DHT dht(PIN_DHT_SENSOR, DHTTYPE);
 
 float tempBuffer[WINDOW_SIZE];
 int bufferIndex = 0;
 int sampleCount = 0;
+float lastValidTemp = 25.0f;
 unsigned long lastTelemetryTick = 0;
 unsigned long packetSequence = 0;
 
 void computeRollingStats(float* buf, int count, float &mean, float &stdDev) {
-  if (count <= 0) { mean = 25.0f; stdDev = 0.5f; return; }
+  if (count <= 0) { mean = lastValidTemp; stdDev = 0.5f; return; }
   float sum = 0.0f;
   for (int i = 0; i < count; i++) sum += buf[i];
   mean = sum / count;
 
   float varianceSum = 0.0f;
   for (int i = 0; i < count; i++) {
-    varianceSum += pow(buf[i] - mean, 2);
+    float diff = buf[i] - mean;
+    varianceSum += diff * diff;
   }
   stdDev = sqrt(varianceSum / max(1, count - 1));
   if (stdDev < 0.15f) stdDev = 0.15f; // clamp noise floor
 }
 
-// 64-sample oversampling to smooth out ESP32 ADC non-linearity
-float readRmsVoltage() {
-  long adcSum = 0;
-  for (int i = 0; i < 64; i++) {
-    adcSum += analogRead(PIN_ZMPT101B_ADC);
-    delayMicroseconds(250);
+float readAdcRmsVolts(int pin) {
+  int samples[ADC_SAMPLES];
+  long dcSum = 0;
+  for (int i = 0; i < ADC_SAMPLES; i++) {
+    samples[i] = analogRead(pin);
+    dcSum += samples[i];
+    delayMicroseconds(ADC_SAMPLE_DELAY_US);
   }
-  float avgAdc = adcSum / 64.0f;
-  return 220.0f + ((avgAdc - 2048.0f) * 0.015f);
+
+  float dcOffset = dcSum / (float)ADC_SAMPLES;
+  float sumSq = 0.0f;
+  for (int i = 0; i < ADC_SAMPLES; i++) {
+    float centeredVolts = (samples[i] - dcOffset) * (ADC_VREF / ADC_MAX);
+    sumSq += centeredVolts * centeredVolts;
+  }
+  return sqrt(sumSq / ADC_SAMPLES);
+}
+
+float readRmsVoltage() {
+  return readAdcRmsVolts(PIN_ZMPT101B_ADC) * ZMPT_CAL_FACTOR;
 }
 
 float readRmsCurrent() {
-  long adcSum = 0;
-  for (int i = 0; i < 64; i++) {
-    adcSum += analogRead(PIN_ACS712_ADC);
-    delayMicroseconds(250);
-  }
-  float voltagePin = (adcSum / 64.0f) * (3.3f / 4095.0f);
-  return fabs((voltagePin - 1.65f) / 0.066f);
+  float irms = readAdcRmsVolts(PIN_ACS712_ADC) / ACS712_SENSITIVITY;
+  return irms < 0.05f ? 0.0f : irms;
 }
 
 void setup() {
@@ -1074,7 +1090,11 @@ void loop() {
   lastTelemetryTick = now;
 
   float temperature = dht.readTemperature();
-  if (isnan(temperature)) temperature = 25.0f;
+  if (!isnan(temperature)) {
+    lastValidTemp = temperature;
+  } else {
+    temperature = lastValidTemp;
+  }
   float voltage = readRmsVoltage();
   float current = readRmsCurrent();
   float powerWatts = voltage * current;
