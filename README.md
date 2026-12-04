@@ -10,17 +10,19 @@
 
 ## Features
 
-* **Web Serial API Hardware Bridge (115200 Baud):** Plug a physical ESP32 directly into your laptop's USB port and stream newline-delimited JSON packets straight into the chart using Chrome/Edge's native `navigator.serial` API—plus a built-in **Serial Monitor & JSON Packet Injector** to test custom frames without hardware attached.
+* **Bidirectional Web Serial Bridge (115200 Baud):** Plug a physical ESP32 directly into your laptop's USB port to stream newline-delimited JSON packets into the chart via `navigator.serial` and send JSON commands (`PING`, `SET_THRESHOLD`, `REBOOT`) back to the board—plus a built-in **Serial Monitor & JSON Packet Injector** for testing without hardware attached.
 
-* **3-Node Virtual ESP32 Cluster Emulator:** Stream telemetry across three zones (`ESP32-NODE-01` Cold Storage Chiller, `ESP32-NODE-02` Main Distribution Panel, and `ESP32-NODE-03` Comms Server Rack) at `250ms`, `500ms`, or `1000ms` intervals.
+* **Live Supabase PostgREST Sync:** Connect the dashboard directly to your Supabase project URL and API key to test connectivity, batch-push live telemetry to `telemetry_logs`, or pull recent database history back into the charts.
 
-* **Hardware Fault Injection:** Trigger **Thermal Spikes**, **AC Voltage Sags**, and **Sensor Noise** on the fly to test how the rolling confidence bands and regression trendlines react.
+* **Virtual ESP32 Cluster & Custom Nodes:** Stream telemetry across the three default zones (`ESP32-NODE-01` Cold Storage Chiller, `ESP32-NODE-02` Main Distribution Panel, and `ESP32-NODE-03` Comms Server Rack) or register custom ESP32 nodes with per-card live sparklines and `250ms` / `500ms` / `1000ms` rates.
+
+* **Hardware Fault Injection & Alerts:** Trigger **Thermal Spikes**, **AC Voltage Sags**, and **Sensor Noise** on the fly, tune the rolling window ($N = 20 / 40 / 60$) and Z-score cutoff, and optionally enable audio chimes on `CRITICAL` events.
 
 * **Dual-Axis SVG Time-Series Chart:** Built from scratch without external charting libraries. Includes a shaded confidence envelope, OLS regression line, anomaly markers, and sample-level crosshair inspection.
 
-* **CSV & JSON Export:** Dump the current multi-node telemetry window and anomaly logs to **CSV** or **JSON** for offline analysis in Python/Pandas.
+* **Sortable Anomaly Audit Log & Session Import/Export:** Search, sort, and resolve/reopen anomaly events, export multi-node windows to **CSV** or **JSON**, and import saved `.json` snapshots for offline inspection.
 
-* **ESP32 Firmware & Supabase SQL Generators:** Configure GPIO pins directly in the UI and export the matching `.ino` C++ sketch and PostgreSQL schema (with BRIN indexes and Row-Level Security).
+* **ESP32 Firmware & Supabase SQL Generators:** Configure GPIO pins directly in the UI and export the matching `.ino` C++ sketch (with 64-sample true AC RMS sensing and Serial command handling) and PostgreSQL schema (with BRIN indexes, Row-Level Security, and `BEFORE`/`AFTER INSERT` audit triggers).
 
 ## How the Anomaly Engine Works
 
